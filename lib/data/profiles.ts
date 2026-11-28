@@ -71,5 +71,6 @@ export async function deleteAllUserData(userId: string) {
     supabase.from('revisions').delete().eq('user_id', userId),
     supabase.from('topics').delete().eq('user_id', userId),
     supabase.from('subjects').delete().eq('user_id', userId),
+    supabase.from('events').delete().eq('user_id', userId),
   ])
 }

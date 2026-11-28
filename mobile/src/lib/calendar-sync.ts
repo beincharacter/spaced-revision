@@ -18,3 +18,18 @@ export async function syncGoogleCalendar(accessToken: string) {
   if (!response.ok) throw new Error(payload.error ?? 'Google Calendar sync failed.');
   return payload;
 }
+
+export async function eraseAllUserData(accessToken: string) {
+  if (!webAppUrl) throw new Error('Set EXPO_PUBLIC_WEB_APP_URL before erasing data.');
+
+  const response = await fetch(`${webAppUrl}/api/calendar/erase-all-data`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+  });
+  const payload = await response.json().catch(() => ({})) as { error?: string; deleted?: boolean; googleDeleted?: number; googleFailed?: number };
+  if (!response.ok) throw new Error(payload.error ?? 'Could not erase your data.');
+  return payload;
+}
