@@ -71,6 +71,45 @@ export async function getSubjectWorkspace(userId: string): Promise<SubjectWorksp
   };
 }
 
+export async function getMaxScheduledDate(userId: string) {
+  const { data, error } = await supabase
+    .from('revisions')
+    .select('scheduled_date')
+    .eq('user_id', userId)
+    .order('scheduled_date', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) throw error;
+  return data?.scheduled_date ?? null;
+}
+
+export async function getRevisionsInRange(userId: string, startDate: string, endDate: string) {
+  const { data, error } = await supabase
+    .from('revisions')
+    .select('*, topic:topics(*, subject:subjects(*))')
+    .eq('user_id', userId)
+    .gte('scheduled_date', startDate)
+    .lte('scheduled_date', endDate)
+    .order('scheduled_date');
+
+  if (error) throw error;
+  return (data ?? []) as unknown as Revision[];
+}
+
+export async function getEventsInRange(userId: string, startDate: string, endDate: string) {
+  const { data, error } = await supabase
+    .from('events')
+    .select('*')
+    .eq('user_id', userId)
+    .gte('event_date', startDate)
+    .lte('event_date', endDate)
+    .order('event_date');
+
+  if (error) throw error;
+  return (data ?? []) as CustomEvent[];
+}
+
 export async function getCalendarRevisions(userId: string) {
   const startDate = getTodayString();
   const endDate = format(addDays(new Date(`${startDate}T12:00:00`), 45), 'yyyy-MM-dd');
