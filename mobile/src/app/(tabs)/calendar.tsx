@@ -2,26 +2,42 @@ import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
-import { format } from 'date-fns';
+import {
+  addMonths,
+  eachDayOfInterval,
+  endOfMonth,
+  endOfWeek,
+  format,
+  isSameMonth,
+  isToday as isDateToday,
+  startOfMonth,
+  startOfWeek,
+  subMonths,
+} from 'date-fns';
 
-import { ActionButton, AppScreen, EmptyState, Field, PageHeader, SectionHeading, Sheet, Surface, TextAction } from '@/components/ui';
+import { ActionButton, AppScreen, Field, PageHeader, Pill, SectionHeading, Sheet, Surface, TextAction } from '@/components/ui';
 import { openGoogleAuth } from '@/lib/auth';
 import { syncGoogleCalendar } from '@/lib/calendar-sync';
 import {
   createCustomEvent,
   deleteCustomEvent,
-  formatStudyDate,
-  getCalendarRevisions,
+  getEventsInRange,
+  getMaxScheduledDate,
   getProfile,
-  getUpcomingEvents,
+  getRevisionsInRange,
   updateCustomEvent,
 } from '@/lib/revision-data';
 import { useAuth } from '@/providers/auth-provider';
 import { colors } from '@/theme';
 import type { CustomEvent, Profile, Revision } from '@/types';
 
+const WEEKDAY_LABELS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
 export default function CalendarScreen() {
   const { user, session } = useAuth();
+  const [currentMonth, setCurrentMonth] = useState(() => new Date());
+  const [selectedDate, setSelectedDate] = useState(() => format(new Date(), 'yyyy-MM-dd'));
   const [revisions, setRevisions] = useState<Revision[]>([]);
   const [events, setEvents] = useState<CustomEvent[]>([]);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -35,15 +51,36 @@ export default function CalendarScreen() {
   const [eventNotes, setEventNotes] = useState('');
   const [savingEvent, setSavingEvent] = useState(false);
   const [deletingEventId, setDeletingEventId] = useState<string | null>(null);
+  const [maxScheduledDate, setMaxScheduledDate] = useState<string | null>(null);
+  const [monthPickerOpen, setMonthPickerOpen] = useState(false);
+  const [pickerYear, setPickerYear] = useState(() => new Date().getFullYear());
+
+  useFocusEffect(useCallback(() => {
+    if (!user) return;
+    getMaxScheduledDate(user.id).then(setMaxScheduledDate).catch(() => undefined);
+  }, [user]));
+
+  const now = new Date();
+  const accountCreatedAt = profile?.created_at ? new Date(profile.created_at) : null;
+  const minMonth = startOfMonth(accountCreatedAt ?? now);
+  const latestScheduled = maxScheduledDate ? new Date(`${maxScheduledDate}T12:00:00`) : null;
+  const maxMonth = startOfMonth(latestScheduled && latestScheduled > now ? latestScheduled : now);
+
+  function isMonthDisabled(year: number, monthIndex: number) {
+    const monthDate = new Date(year, monthIndex, 1);
+    return monthDate > maxMonth || monthDate < minMonth;
+  }
 
   const refresh = useCallback(async () => {
     if (!user) return;
     setLoading(true);
     try {
+      const rangeStart = format(startOfMonth(currentMonth), 'yyyy-MM-dd');
+      const rangeEnd = format(endOfMonth(currentMonth), 'yyyy-MM-dd');
       const [nextRevisions, nextProfile, nextEvents] = await Promise.all([
-        getCalendarRevisions(user.id),
+        getRevisionsInRange(user.id, rangeStart, rangeEnd),
         getProfile(user.id),
-        getUpcomingEvents(user.id),
+        getEventsInRange(user.id, rangeStart, rangeEnd),
       ]);
       setRevisions(nextRevisions);
       setProfile(nextProfile);
@@ -53,25 +90,72 @@ export default function CalendarScreen() {
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [user, currentMonth]);
 
   useFocusEffect(useCallback(() => {
     void refresh();
   }, [refresh]));
 
-  const groups = useMemo(() => {
+  const revisionsByDate = useMemo(() => {
     const map = new Map<string, Revision[]>();
     revisions.forEach((revision) => map.set(revision.scheduled_date, [...(map.get(revision.scheduled_date) ?? []), revision]));
-    return [...map.entries()];
+    return map;
   }, [revisions]);
+
+  const eventsByDate = useMemo(() => {
+    const map = new Map<string, CustomEvent[]>();
+    events.forEach((event) => map.set(event.event_date, [...(map.get(event.event_date) ?? []), event]));
+    return map;
+  }, [events]);
+
+  const monthDays = useMemo(() => {
+    const monthStart = startOfMonth(currentMonth);
+    const monthEnd = endOfMonth(currentMonth);
+    const gridStart = startOfWeek(monthStart, { weekStartsOn: 1 });
+    const gridEnd = endOfWeek(monthEnd, { weekStartsOn: 1 });
+    return eachDayOfInterval({ start: gridStart, end: gridEnd });
+  }, [currentMonth]);
+
+  const selectedRevisions = revisionsByDate.get(selectedDate) ?? [];
+  const selectedEvents = eventsByDate.get(selectedDate) ?? [];
 
   function openAddEvent() {
     setEditingEvent(null);
     setEventTitle('');
-    setEventDate(getTodayStr());
+    setEventDate(selectedDate || getTodayStr());
     setEventNotes('');
     setEventSheetOpen(true);
   }
+
+  function goToPreviousMonth() {
+    const previous = subMonths(currentMonth, 1);
+    if (isMonthDisabled(previous.getFullYear(), previous.getMonth())) return;
+    setCurrentMonth(previous);
+  }
+
+  function goToNextMonth() {
+    const next = addMonths(currentMonth, 1);
+    if (isMonthDisabled(next.getFullYear(), next.getMonth())) return;
+    setCurrentMonth(next);
+  }
+
+  function selectDay(day: Date) {
+    setSelectedDate(format(day, 'yyyy-MM-dd'));
+  }
+
+  function openMonthPicker() {
+    setPickerYear(currentMonth.getFullYear());
+    setMonthPickerOpen(true);
+  }
+
+  function pickMonth(monthIndex: number) {
+    if (isMonthDisabled(pickerYear, monthIndex)) return;
+    setCurrentMonth(new Date(pickerYear, monthIndex, 1));
+    setMonthPickerOpen(false);
+  }
+
+  const pickerYears: number[] = [];
+  for (let year = minMonth.getFullYear(); year <= maxMonth.getFullYear(); year += 1) pickerYears.push(year);
 
   function openEditEvent(event: CustomEvent) {
     setEditingEvent(event);
@@ -159,6 +243,105 @@ export default function CalendarScreen() {
         right={<ActionButton compact label="Add event" icon={<Ionicons name="add" size={17} color="#FFFFFF" />} onPress={openAddEvent} />}
       />
 
+      <Surface style={styles.calendarCard}>
+        <View style={styles.monthNav}>
+          {(() => {
+            const previous = subMonths(currentMonth, 1);
+            const prevDisabled = isMonthDisabled(previous.getFullYear(), previous.getMonth());
+            const next = addMonths(currentMonth, 1);
+            const nextDisabled = isMonthDisabled(next.getFullYear(), next.getMonth());
+            return (
+              <>
+                <Pressable accessibilityRole="button" accessibilityLabel="Previous month" hitSlop={8} disabled={prevDisabled} onPress={goToPreviousMonth}>
+                  <Ionicons name="chevron-back" size={20} color={prevDisabled ? colors.faint : colors.ink} />
+                </Pressable>
+                <Pressable accessibilityRole="button" onPress={openMonthPicker}>
+                  <Text style={styles.monthLabel}>{format(currentMonth, 'MMMM yyyy')}</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" accessibilityLabel="Next month" hitSlop={8} disabled={nextDisabled} onPress={goToNextMonth}>
+                  <Ionicons name="chevron-forward" size={20} color={nextDisabled ? colors.faint : colors.ink} />
+                </Pressable>
+              </>
+            );
+          })()}
+        </View>
+
+        <View style={styles.weekdayRow}>
+          {WEEKDAY_LABELS.map((label, index) => (
+            <Text key={`${label}-${index}`} style={styles.weekdayLabel}>{label}</Text>
+          ))}
+        </View>
+
+        <View style={styles.monthGrid}>
+          {monthDays.map((day) => {
+            const dateKey = format(day, 'yyyy-MM-dd');
+            const inMonth = isSameMonth(day, currentMonth);
+            const isSelected = dateKey === selectedDate;
+            const isToday = isDateToday(day);
+            const dayRevisions = revisionsByDate.get(dateKey) ?? [];
+            const dayEvents = eventsByDate.get(dateKey) ?? [];
+            const hasPending = dayRevisions.some((revision) => revision.status !== 'completed');
+            const hasCompleted = dayRevisions.some((revision) => revision.status === 'completed');
+
+            return (
+              <Pressable
+                key={dateKey}
+                accessibilityRole="button"
+                accessibilityLabel={format(day, 'EEEE, MMMM d')}
+                onPress={() => selectDay(day)}
+                style={[styles.dayCell, isSelected && styles.dayCellSelected, isToday && !isSelected && styles.dayCellToday]}
+              >
+                <Text style={[styles.dayNumber, !inMonth && styles.dayNumberOutside, isSelected && styles.dayNumberSelected]}>
+                  {format(day, 'd')}
+                </Text>
+                <View style={styles.dayDots}>
+                  {hasPending ? <View style={[styles.dayDot, { backgroundColor: colors.warning }]} /> : null}
+                  {hasCompleted ? <View style={[styles.dayDot, { backgroundColor: colors.success }]} /> : null}
+                  {dayEvents.length ? <View style={[styles.dayDot, { backgroundColor: colors.primary }]} /> : null}
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+      </Surface>
+
+      <View>
+        <SectionHeading title={format(new Date(`${selectedDate}T12:00:00`), 'EEEE, MMMM d')} />
+        <Surface style={styles.dayDetailCard}>
+          {selectedEvents.length === 0 && selectedRevisions.length === 0 ? (
+            <Text style={styles.dayDetailEmpty}>Nothing scheduled on this day.</Text>
+          ) : null}
+
+          {selectedEvents.map((event) => {
+            const isDeleting = deletingEventId === event.id;
+            return (
+              <Surface key={event.id} style={[styles.eventRow, isDeleting && styles.dimmedRow]}>
+                <View style={styles.pinIcon}><Ionicons name="pin" size={14} color={colors.primary} /></View>
+                <View style={styles.eventCopy}>
+                  <Text style={styles.eventTitle} numberOfLines={1}>{event.title}</Text>
+                  {event.notes ? <Text style={styles.eventSubtitle} numberOfLines={1}>{event.notes}</Text> : null}
+                </View>
+                <TextAction label="Edit" onPress={() => openEditEvent(event)} />
+                <Pressable accessibilityRole="button" accessibilityLabel="Delete event" hitSlop={8} disabled={isDeleting} onPress={() => void handleDeleteEvent(event)}>
+                  <Ionicons name="trash-outline" size={16} color={colors.danger} />
+                </Pressable>
+              </Surface>
+            );
+          })}
+
+          {selectedRevisions.map((revision) => (
+            <Surface key={revision.id} style={styles.eventRow}>
+              <View style={styles.eventIcon}><Ionicons name={revision.status === 'completed' ? 'checkmark' : 'book-outline'} size={15} color={revision.status === 'completed' ? colors.success : colors.primary} /></View>
+              <View style={styles.eventCopy}>
+                <Text style={styles.eventTitle} numberOfLines={1}>{revision.topic?.name ?? 'Revision topic'}</Text>
+                <Text style={styles.eventSubtitle} numberOfLines={1}>{revision.topic?.subject?.name ?? 'Subject'} · Review {revision.revision_number}</Text>
+              </View>
+              <Text style={[styles.eventStatus, revision.status === 'completed' && styles.completeStatus]}>{revision.status === 'completed' ? 'Done' : revision.google_event_id ? 'Synced' : 'Planned'}</Text>
+            </Surface>
+          ))}
+        </Surface>
+      </View>
+
       <Surface style={styles.syncCard}>
         <View style={styles.syncTop}>
           <View style={styles.googleIcon}><Ionicons name="logo-google" size={19} color={colors.primary} /></View>
@@ -177,67 +360,33 @@ export default function CalendarScreen() {
         <Text style={styles.syncFootnote}>Sync creates events for pending reviews with a 9:00 AM reminder.</Text>
       </Surface>
 
-      {events.length > 0 ? (
-        <View>
-          <SectionHeading title="Your events" />
-          <View style={styles.dayList}>
-            {events.map((event) => {
-              const isDeleting = deletingEventId === event.id;
-              return (
-                <Surface key={event.id} style={[styles.eventRow, isDeleting && styles.dimmedRow]}>
-                  <View style={styles.pinIcon}><Ionicons name="pin" size={14} color={colors.primary} /></View>
-                  <View style={styles.eventCopy}>
-                    <Text style={styles.eventTitle} numberOfLines={1}>{event.title}</Text>
-                    <Text style={styles.eventSubtitle} numberOfLines={1}>{formatStudyDate(event.event_date, { weekday: 'short', month: 'short', day: 'numeric' })}{event.notes ? ` · ${event.notes}` : ''}</Text>
-                  </View>
-                  <TextAction label="Edit" onPress={() => openEditEvent(event)} />
-                  <Pressable accessibilityRole="button" accessibilityLabel="Delete event" hitSlop={8} disabled={isDeleting} onPress={() => void handleDeleteEvent(event)}>
-                    <Ionicons name="trash-outline" size={16} color={colors.danger} />
-                  </Pressable>
-                </Surface>
-              );
-            })}
-          </View>
-        </View>
-      ) : null}
-
-      <View>
-        <SectionHeading title="Upcoming revisions" />
-        {loading && revisions.length === 0 ? <ActivityIndicator color={colors.primary} style={styles.loader} /> : null}
-        {!loading && revisions.length === 0 ? (
-          <Surface style={styles.emptySurface}>
-            <EmptyState
-              icon={<Ionicons name="calendar-outline" size={22} color={colors.primary} />}
-              title="Your calendar is open"
-              body="Start a revision plan from a topic and its dates will appear here."
-            />
-          </Surface>
-        ) : null}
-        <View style={styles.groups}>
-          {groups.map(([date, dayRevisions]) => (
-            <View key={date}>
-              <View style={styles.dateHeading}>
-                <View style={styles.datePin} />
-                <Text style={styles.dateHeadingText}>{formatStudyDate(date, { weekday: 'long', month: 'long', day: 'numeric' })}</Text>
-                <Text style={styles.dateCount}>{dayRevisions.length}</Text>
-              </View>
-              <View style={styles.dayList}>
-                {dayRevisions.map((revision) => (
-                  <Surface key={revision.id} style={styles.eventRow}>
-                    <View style={styles.eventIcon}><Ionicons name={revision.status === 'completed' ? 'checkmark' : 'book-outline'} size={15} color={revision.status === 'completed' ? colors.success : colors.primary} /></View>
-                    <View style={styles.eventCopy}>
-                      <Text style={styles.eventTitle} numberOfLines={1}>{revision.topic?.name ?? 'Revision topic'}</Text>
-                      <Text style={styles.eventSubtitle} numberOfLines={1}>{revision.topic?.subject?.name ?? 'Subject'} · Review {revision.revision_number}</Text>
-                    </View>
-                    <Text style={[styles.eventStatus, revision.status === 'completed' && styles.completeStatus]}>{revision.status === 'completed' ? 'Done' : revision.google_event_id ? 'Synced' : 'Planned'}</Text>
-                  </Surface>
-                ))}
-              </View>
-            </View>
-          ))}
-        </View>
-      </View>
+      {loading ? <ActivityIndicator color={colors.primary} style={styles.loader} /> : null}
     </AppScreen>
+
+    <Sheet visible={monthPickerOpen} title="Jump to month" onClose={() => setMonthPickerOpen(false)}>
+      <View style={styles.yearRow}>
+        {pickerYears.map((year) => (
+          <Pill key={year} label={String(year)} selected={pickerYear === year} onPress={() => setPickerYear(year)} />
+        ))}
+      </View>
+      <View style={styles.monthPickerGrid}>
+        {MONTH_NAMES.map((name, index) => {
+          const disabled = isMonthDisabled(pickerYear, index);
+          const active = pickerYear === currentMonth.getFullYear() && index === currentMonth.getMonth();
+          return (
+            <Pressable
+              key={name}
+              accessibilityRole="button"
+              disabled={disabled}
+              onPress={() => pickMonth(index)}
+              style={[styles.monthPickerCell, active && styles.monthPickerCellActive, disabled && styles.monthPickerCellDisabled]}
+            >
+              <Text style={[styles.monthPickerCellText, active && styles.monthPickerCellTextActive, disabled && styles.monthPickerCellTextDisabled]}>{name}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </Sheet>
 
     <Sheet visible={eventSheetOpen} title={editingEvent ? 'Edit event' : 'Add an event'} onClose={() => setEventSheetOpen(false)}>
       <Field label="Title" onChangeText={setEventTitle} placeholder="e.g. Mock test" value={eventTitle} maxLength={80} returnKeyType="done" />
@@ -261,13 +410,31 @@ const styles = StyleSheet.create({
   connectedDot: { backgroundColor: '#38A56B' },
   syncFootnote: { color: colors.muted, fontSize: 9, lineHeight: 14 },
   loader: { paddingVertical: 20 },
-  emptySurface: { paddingVertical: 0 },
-  groups: { gap: 20 },
-  dateHeading: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 9 },
-  datePin: { width: 7, height: 7, borderRadius: 999, backgroundColor: colors.primary },
-  dateHeadingText: { flex: 1, color: colors.ink, fontSize: 12, fontWeight: '800' },
-  dateCount: { color: colors.muted, fontSize: 10, fontWeight: '700' },
   dayList: { gap: 7 },
+  calendarCard: { gap: 11, padding: 14 },
+  monthNav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  monthLabel: { color: colors.ink, fontSize: 14, fontWeight: '800' },
+  weekdayRow: { flexDirection: 'row' },
+  weekdayLabel: { flex: 1, textAlign: 'center', color: colors.muted, fontSize: 10, fontWeight: '700' },
+  monthGrid: { flexDirection: 'row', flexWrap: 'wrap' },
+  dayCell: { width: `${100 / 7}%`, aspectRatio: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 12, gap: 4 },
+  dayCellToday: { borderWidth: 1.5, borderColor: colors.primary },
+  dayCellSelected: { backgroundColor: colors.primary },
+  dayNumber: { color: colors.ink, fontSize: 12, fontWeight: '700' },
+  dayNumberOutside: { color: colors.faint },
+  dayNumberSelected: { color: '#FFFFFF' },
+  dayDots: { flexDirection: 'row', gap: 3, height: 5 },
+  dayDot: { width: 5, height: 5, borderRadius: 999 },
+  dayDetailCard: { gap: 7 },
+  dayDetailEmpty: { color: colors.muted, fontSize: 11, paddingVertical: 6 },
+  yearRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  monthPickerGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  monthPickerCell: { width: `${100 / 3 - 2}%`, paddingVertical: 11, alignItems: 'center', borderRadius: 11, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface },
+  monthPickerCellActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  monthPickerCellDisabled: { opacity: 0.35 },
+  monthPickerCellText: { color: colors.ink, fontSize: 12, fontWeight: '700' },
+  monthPickerCellTextActive: { color: '#FFFFFF' },
+  monthPickerCellTextDisabled: { color: colors.muted },
   eventRow: { minHeight: 62, flexDirection: 'row', alignItems: 'center', gap: 10, padding: 11 },
   eventIcon: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: 11, backgroundColor: colors.primarySoft },
   eventCopy: { flex: 1 },

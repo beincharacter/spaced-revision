@@ -7,6 +7,7 @@ import { Alert, Platform, ScrollView, StyleSheet, Switch, Text, View } from 'rea
 
 import { ActionButton, AppScreen, Field, PageHeader, Pill, SectionHeading, Surface, TextAction } from '@/components/ui';
 import { openGoogleAuth } from '@/lib/auth';
+import { eraseAllUserData } from '@/lib/calendar-sync';
 import { getProfile, saveRevisionIntervals, updateProfile } from '@/lib/revision-data';
 import {
   areRevisionRemindersSupported,
@@ -30,7 +31,8 @@ import { EXAM_TEMPLATES, REVISION_CYCLE_PRESETS, REVISION_INTERVALS, type Profil
 const EXAM_OPTIONS = [...Object.keys(EXAM_TEMPLATES), 'Other'];
 
 export default function SettingsScreen() {
-  const { user, signOut } = useAuth();
+  const { user, session, signOut } = useAuth();
+  const [erasingData, setErasingData] = useState(false);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [intervalDraft, setIntervalDraft] = useState(REVISION_INTERVALS.join(', '));
   const [reminderPreferences, setReminderPreferences] = useState<ReminderPreferences>({ enabled: false, hour: 9, minute: 0 });
@@ -230,6 +232,34 @@ export default function SettingsScreen() {
     ]);
   }
 
+  async function eraseData() {
+    if (!session?.access_token) return;
+    setErasingData(true);
+    try {
+      const result = await eraseAllUserData(session.access_token);
+      await refresh();
+      const googleNote = result.googleDeleted
+        ? ` ${result.googleDeleted} synced Google Calendar event${result.googleDeleted === 1 ? '' : 's'} ${result.googleFailed ? 'mostly ' : ''}removed too.`
+        : '';
+      Alert.alert('Data erased', `All your subjects, topics, revisions, and events are gone.${googleNote}`);
+    } catch (error) {
+      Alert.alert('Could not erase your data', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setErasingData(false);
+    }
+  }
+
+  function confirmEraseData() {
+    Alert.alert(
+      'Erase all your data?',
+      'This permanently deletes every subject, topic, revision, and event — including any copies synced to Google Calendar. This cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Erase everything', style: 'destructive', onPress: () => void eraseData() },
+      ],
+    );
+  }
+
   return (
     <AppScreen>
       <PageHeader eyebrow="Your account" title="Settings" subtitle="Tune your revision plan and connections." />
@@ -419,6 +449,15 @@ export default function SettingsScreen() {
         </Surface>
       </View>
 
+      <View>
+        <SectionHeading title="Danger zone" />
+        <Surface style={styles.dangerCard}>
+          <Text style={styles.dangerTitle}>Erase all data</Text>
+          <Text style={styles.body}>Permanently delete every subject, topic, revision, and event on your account — including anything synced to Google Calendar. This cannot be undone.</Text>
+          <ActionButton label="Erase all data" tone="danger" onPress={confirmEraseData} busy={erasingData} icon={<Ionicons name="trash-outline" size={16} color="#FFFFFF" />} />
+        </Surface>
+      </View>
+
       <Surface style={styles.aboutCard}>
         <View style={styles.aboutIcon}><Ionicons name="flash" size={18} color={colors.primary} /></View>
         <View style={styles.aboutCopy}>
@@ -456,6 +495,8 @@ const styles = StyleSheet.create({
   statusDot: { width: 9, height: 9, borderRadius: 999, backgroundColor: '#E4A256' },
   statusDotConnected: { backgroundColor: '#38A56B' },
   connectedNote: { color: colors.success, fontSize: 10, lineHeight: 15 },
+  dangerCard: { gap: 10, borderColor: '#F3C9C9' },
+  dangerTitle: { color: colors.danger, fontSize: 12, fontWeight: '800' },
   aboutCard: { flexDirection: 'row', alignItems: 'center', gap: 11, padding: 14 },
   aboutIcon: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: colors.primarySoft },
   aboutCopy: { flex: 1 },

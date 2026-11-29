@@ -1,11 +1,10 @@
-import { createClient } from '@/lib/supabase/server'
 import { deleteCalendarEvent, refreshAccessToken } from '@/lib/google-calendar'
+import { getRequestClient } from '@/lib/calendar-auth'
 import { NextResponse } from 'next/server'
 import { addSeconds, isPast, parseISO } from 'date-fns'
 
 export async function DELETE(request: Request) {
-  const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const { supabase, user } = await getRequestClient(request)
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const { revisionId, eventId } = await request.json()
